@@ -16,12 +16,15 @@ Standard `GakuLoader` (`ABI v1`) host plugin that runs [crested-ezios/gkms-local
 Requires:
 - Visual Studio 2022/2026 C++ x64 build tools + Windows 10/11 SDK
 - .NET SDK with `Microsoft.NETCore.App.Host.win-x64` (`libnethost.lib` / `hostfxr.h`)
-- A local checkout of `GakuLoader` (`dev` branch with `include/GakuSharedHooks.h`, `deps/imgui`, `deps/nlohmann`)
+- A local checkout of `GakuLoader-API` (`..\GakuLoader-API\include`, auto-detected when present or via `-GakuLoaderApiRoot` / `$env:GAKU_LOADER_API_ROOT`) placed ahead of `GakuLoader`'s `include/`
+- A local checkout of `GakuLoader` (`..\GakuLoader\dev` or `..\GakuLoader\main`, or via `-GakuLoaderRoot` / `$env:GAKU_LOADER_ROOT`) for `deps/imgui` and `deps/nlohmann`
 
 ```powershell
 pwsh -File build.ps1 -Configuration Release
-# Or specify GakuLoader path explicitly:
-pwsh -File build.ps1 -Configuration Release -GakuLoaderRoot "D:\Database\Gakumas Develop\git-work\GakuLoader\dev"
+# Or specify GakuLoader-API / GakuLoader paths explicitly:
+pwsh -File build.ps1 -Configuration Release `
+  -GakuLoaderApiRoot "D:\Database\Gakumas Develop\git-work\GakuLoader-API" `
+  -GakuLoaderRoot "D:\Database\Gakumas Develop\git-work\GakuLoader\dev"
 ```
 
 Outputs `build\Release\GakuLocalifyReHost.dll`. Place it into `<GameRoot>\GakuLoader\plugins\` and stage the forked `gkms-localify-dmm-RE` files (`Gkms.Runtime.*`, `Gkms.Host.dll`, `Gkms.Sdk.dll`, `ImGui.NET.dll`, `Gkms.NativeOverlay.dll`, `runtimes/`) under `<GameRoot>\gakumas-local\re\`.

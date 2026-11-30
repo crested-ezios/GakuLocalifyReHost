@@ -1,7 +1,8 @@
 #Requires -Version 5.1
 param(
     [ValidateSet('Debug', 'Release')][string]$Configuration = 'Release',
-    [string]$GakuLoaderRoot
+    [string]$GakuLoaderRoot,
+    [string]$GakuLoaderApiRoot
 )
 $ErrorActionPreference = 'Stop'
 
@@ -11,8 +12,26 @@ $loaderRoot = if ($GakuLoaderRoot) {
 } elseif ($env:GAKU_LOADER_ROOT) {
     [IO.Path]::GetFullPath($env:GAKU_LOADER_ROOT)
 } else {
-    [IO.Path]::GetFullPath((Join-Path $root '..\GakuLoader\dev'))
+    $devCandidate = [IO.Path]::GetFullPath((Join-Path $root '..\GakuLoader\dev'))
+    $mainCandidate = [IO.Path]::GetFullPath((Join-Path $root '..\GakuLoader\main'))
+    if (Test-Path -LiteralPath $devCandidate) { $devCandidate }
+    elseif (Test-Path -LiteralPath $mainCandidate) { $mainCandidate }
+    else { $devCandidate }
 }
+
+$loaderApiRoot = if ($GakuLoaderApiRoot) {
+    [IO.Path]::GetFullPath($GakuLoaderApiRoot)
+} elseif ($env:GAKU_LOADER_API_ROOT) {
+    [IO.Path]::GetFullPath($env:GAKU_LOADER_API_ROOT)
+} else {
+    $apiCandidate = [IO.Path]::GetFullPath((Join-Path $root '..\GakuLoader-API'))
+    if (Test-Path -LiteralPath (Join-Path $apiCandidate 'include')) { $apiCandidate } else { $null }
+}
+$loaderApiInclude = if ($loaderApiRoot) { Join-Path $loaderApiRoot 'include' } else { $null }
+if (($GakuLoaderApiRoot -or $env:GAKU_LOADER_API_ROOT) -and !(Test-Path -LiteralPath $loaderApiInclude)) {
+    throw "GakuLoader-API include directory not found: $loaderApiInclude"
+}
+
 $loaderInclude = Join-Path $loaderRoot 'include'
 $loaderDeps = Join-Path $loaderRoot 'deps'
 $imguiDir = Join-Path $loaderDeps 'imgui'
@@ -47,17 +66,23 @@ $compiler = Join-Path $vcRoot.FullName 'bin\Hostx64\x64\cl.exe'
 $savedInclude = $env:INCLUDE
 $savedLib = $env:LIB
 try {
-    $env:INCLUDE = @(
+    $includePaths = @(
         (Join-Path $vcRoot.FullName 'include'),
         (Join-Path $sdk.FullName 'ucrt'),
         (Join-Path $sdk.FullName 'shared'),
         (Join-Path $sdk.FullName 'um'),
         (Join-Path $sdk.FullName 'winrt'),
-        $hostNative,
+        $hostNative
+    )
+    if ($loaderApiInclude) {
+        $includePaths += $loaderApiInclude
+    }
+    $includePaths += @(
         $loaderInclude,
         $loaderDeps,
         $imguiDir
-    ) -join ';'
+    )
+    $env:INCLUDE = $includePaths -join ';'
     $sdkLib = Join-Path $kitsRoot ('Lib\' + $sdk.Name)
     $env:LIB = @(
         (Join-Path $vcRoot.FullName 'lib\x64'),
