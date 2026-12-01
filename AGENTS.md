@@ -29,4 +29,7 @@ pwsh -File build.ps1 -Configuration Release `
 ## 脚本与安全约束
 
 - 所有 `.ps1` 脚本（包括 `build.ps1`）必须保持纯 ASCII 编码，确保兼容 Windows PowerShell 5.1。
-- 未经当前任务明确授权，严禁自动部署到游戏目录（`<GameRoot>\GakuLoader\plugins\`）、启动/终止/附加游戏进程，或执行 `git push` / 修改远端仓库。
+- 未经当前任务明确授权，严禁执行 `git push` 或修改远端仓库。
+- **实机部署与验收边界**：当具备自动化实机验收条件（如已知游戏目录 `<GameRoot>\GakuLoader\plugins\` 与 `GakuAutoTools`）时，可先备份现有目标文件至 `backup/{timestamp}/`（勿提交入 Git），再部署至游戏目录自行实机验收；不稳定新功能探索验收后默认还原环境，已知问题修复可默认留在游戏目录；无自动化条件时仍不得擅自部署或控制游戏（包括启动/终止/附加游戏进程）。
+- **检查点提交边界**：`feat/<name>` 与 `fix/<name>` 完成一轮修改后自动本地提交保持工作区干净；涉及运行时逻辑的改动若未经过实机验收则保留在工作区。
+- **上游协同边界**：与上游 `gkms-localify-dmm-RE` / Localify RE 同步时按需对齐；提交 PR 时默认不带入 `AGENTS.md` 等本地代理规约文档。
