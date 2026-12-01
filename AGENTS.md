@@ -1,0 +1,32 @@
+# GakuLocalifyReHost 工作规约
+
+本仓库位于 `git-work/GakuLocalifyReHost`，采用单分支 `main` 模式维护（`GakuLoader` `ABI v1` 宿主插件 `gkms.re.host`，用于在 `GakuLoader` 内托管运行 `gkms-localify-dmm-RE`）。
+
+## 构建与依赖
+
+- 使用 Windows x64 MSVC（C++20、`/W4` `/WX` `/utf-8`、Release 下 `/MT`）、Windows 10/11 SDK 与 `.NET SDK`（`Microsoft.NETCore.App.Host.win-x64`，提供 `nethost.h`、`hostfxr.h`、`coreclr_delegates.h`、`libnethost.lib`）。
+- 依赖外部本地检出（不内置副本）：
+  - `GakuLoader-API`（通过 `-GakuLoaderApiRoot` 或 `$env:GAKU_LOADER_API_ROOT` 指定，默认自动探测 `..\GakuLoader-API`；其 `include/` 优先级高于 `GakuLoader` 的 `include/`）。
+  - `GakuLoader`（通过 `-GakuLoaderRoot` 或 `$env:GAKU_LOADER_ROOT` 指定，默认自动探测 `..\GakuLoader\dev` 或 `..\GakuLoader\main`，提供 `include/`、`deps/imgui`、`deps/nlohmann`）。
+- 构建命令（输出 `build/Release/GakuLocalifyReHost.dll`，`build/` 与 `obj/` 均已 gitignore）：
+
+```powershell
+pwsh -File build.ps1 -Configuration Release
+# 或显式指定依赖路径：
+pwsh -File build.ps1 -Configuration Release `
+  -GakuLoaderApiRoot "..\GakuLoader-API" `
+  -GakuLoaderRoot "..\GakuLoader\dev"
+```
+
+## 托管契约与边界
+
+- **Unity 主线程启动与卸载**：在首个 `onTick` 通过 `hostfxr` 加载 `gakumas-local/re/Gkms.Runtime.dll`（`Gkms.Bridge.Entry, Gkms.Runtime::Initialize`），在 `shutdown` 调用 `Gkms.Bridge.Entry::Shutdown`；保持 `StartupV2` 结构体字段布局（`gameAssembly`、`create`、`enable`、`disable`、`gameDirectory`、`overlayLibrary`）不变。
+- **`gakuloader.shared-hooks` 协作边界**：
+  - `Gkms.NativeOverlay.dll`（`GkmsOverlaySetHooks` / `GkmsOverlayCapturesInput`）在 `gakuloader.shared-hooks` 可用时接入 `GAKU_SHARED_SWAPCHAIN_OVERLAY_TAIL` 并注册 `registerInputCaptureProbe`，确保截图/VR 插件捕获干净的前置帧且避免热键冲突。
+  - `UnityLogForwarder`（`DebugLogHandler::Internal_Log`）在 `gakuloader.hooks` 冲突时通过 `registerLogObserver` 接入诊断边界，不破坏 Unity 官方诊断接收端。
+- **F1 原生面板契约**：`onDesktopUi`（`GakuDesktopUiService` + `GakuAppearanceService`）通过 `profile.edit` 协作锁原子更新 `gakumas-local/re/profile.json`，并通过命名管道 `\\.\pipe\gkms-localify-<pid>` 与 RE 交互（`status` / `open-panel` / `reload-profile`）。
+
+## 脚本与安全约束
+
+- 所有 `.ps1` 脚本（包括 `build.ps1`）必须保持纯 ASCII 编码，确保兼容 Windows PowerShell 5.1。
+- 未经当前任务明确授权，严禁自动部署到游戏目录（`<GameRoot>\GakuLoader\plugins\`）、启动/终止/附加游戏进程，或执行 `git push` / 修改远端仓库。
