@@ -24,7 +24,9 @@
 #include "GakuPlugin.h"
 #include "GakuPluginMetadata.h"
 #include "GakuSharedHooks.h"
+#include "ReAutoToolsAdapter.hpp"
 #include "ReDesktopPanel.hpp"
+#include "ReHookBridge.hpp"
 
 namespace {
 
@@ -42,8 +44,10 @@ bool g_hasDesktopUi = false;
 GakuAppearanceService g_appearance{};
 bool g_hasAppearance = false;
 GakuLocalifyReHost::ReDesktopWorker g_desktopWorker;
+GakuLocalifyReHost::ReAutoToolsAdapter g_autoTools;
+GakuLocalifyReHost::ReHookBridge g_hookBridge;
 
-enum class ShimKind { Normal, DiagnosticObserver, OverlaySwapChain };
+enum class ShimKind { Normal, DiagnosticObserver, OverlaySwapChain, ActorEntry, CameraProxy, CameraRedirect };
 
 struct ShimmedHook {
     ShimKind kind{ShimKind::Normal};
@@ -51,6 +55,7 @@ struct ShimmedHook {
     void* detour{nullptr};
     void* original{nullptr};
     bool enabled{false};
+    GakuLocalifyReHost::CameraHookRole cameraRole{GakuLocalifyReHost::CameraHookRole::None};
 };
 
 std::mutex g_shimMutex;
@@ -96,14 +101,58 @@ uint32_t OverlayInputCaptureProbe(void*) {
 
 int __cdecl ShimCreateHook(void* target, void* detour, void** original) {
     if (!target || !detour || !original) return 1;
+    g_hookBridge.EnsureIl2CppResolved();
     std::lock_guard<std::mutex> lock(g_shimMutex);
     if (g_shimmedHooks.count(target)) return 4; // MH_ERROR_ALREADY_CREATED
+
+    if (g_hookBridge.HasActorEntry() && g_hookBridge.IsLateUpdateTarget(target)) {
+        void* stub = g_hookBridge.GetLateUpdateStub();
+        *original = stub;
+        g_hookBridge.CreateLateUpdateRedirect(detour);
+        g_shimmedHooks.emplace(target, ShimmedHook{ShimKind::ActorEntry, target, detour, stub, false});
+        return 0; // MH_OK
+    }
+
+    const auto cameraRole = g_hookBridge.ClassifyCameraTarget(target);
+    if (cameraRole != GakuLocalifyReHost::CameraHookRole::None &&
+        GakuLocalifyReHost::ReHookBridge::RolePrefersProxyFirst(cameraRole)) {
+        void* proxyDetour = g_hookBridge.GetProxyDetourForRole(cameraRole);
+        void* orig = nullptr;
+        const GakuStatus st = proxyDetour
+            ? g_hooks.acquire(g_hooks.context, target, proxyDetour, &orig)
+            : GAKU_E_UNAVAILABLE;
+        if (st == GAKU_OK) {
+            *original = orig;
+            g_hookBridge.CreateCameraProxy(cameraRole, detour, orig);
+            g_shimmedHooks.emplace(target, ShimmedHook{ShimKind::CameraProxy, target, detour, orig, false, cameraRole});
+            return 0; // MH_OK
+        }
+        if (st == GAKU_E_CONFLICT && g_hookBridge.EnsureCameraCoordinatorConnected()) {
+            void* stub = g_hookBridge.GetStubForRole(cameraRole);
+            *original = stub;
+            g_hookBridge.CreateCameraRedirect(cameraRole, detour, target);
+            g_shimmedHooks.emplace(target, ShimmedHook{ShimKind::CameraRedirect, target, detour, stub, false, cameraRole});
+            return 0; // MH_OK
+        }
+        LogFormatted(GAKU_LOG_WARNING, "ShimCreateHook camera proxy/redirect failed target=%p role=%u gaku_status=%d",
+            target, static_cast<unsigned>(cameraRole), static_cast<int>(st));
+        return st == GAKU_E_CONFLICT ? 4 : 9;
+    }
 
     void* orig = nullptr;
     GakuStatus st = g_hooks.acquire(g_hooks.context, target, detour, &orig);
     if (st == GAKU_OK) {
         *original = orig;
         g_shimmedHooks.emplace(target, ShimmedHook{ShimKind::Normal, target, detour, orig, true});
+        return 0; // MH_OK
+    }
+
+    if (st == GAKU_E_CONFLICT && cameraRole != GakuLocalifyReHost::CameraHookRole::None &&
+        g_hookBridge.EnsureCameraCoordinatorConnected()) {
+        void* stub = g_hookBridge.GetStubForRole(cameraRole);
+        *original = stub;
+        g_hookBridge.CreateCameraRedirect(cameraRole, detour, target);
+        g_shimmedHooks.emplace(target, ShimmedHook{ShimKind::CameraRedirect, target, detour, stub, false, cameraRole});
         return 0; // MH_OK
     }
 
@@ -131,6 +180,24 @@ int __cdecl ShimEnableHook(void* target) {
     if (it == g_shimmedHooks.end()) return 5; // MH_ERROR_NOT_CREATED
     if (it->second.enabled) return 0;
 
+    if (it->second.kind == ShimKind::ActorEntry) {
+        if (!g_hookBridge.EnableLateUpdateRedirect()) return 9;
+        it->second.enabled = true;
+        return 0;
+    }
+
+    if (it->second.kind == ShimKind::CameraProxy) {
+        if (!g_hookBridge.EnableCameraProxy(it->second.cameraRole, target)) return 9;
+        it->second.enabled = true;
+        return 0;
+    }
+
+    if (it->second.kind == ShimKind::CameraRedirect) {
+        g_hookBridge.EnableCameraRedirect(it->second.cameraRole);
+        it->second.enabled = true;
+        return 0;
+    }
+
     if (it->second.kind == ShimKind::DiagnosticObserver) {
         if (!g_hasSharedHooks || !g_sharedHooks.registerLogObserver) return 9;
         void* noopOrig = nullptr;
@@ -157,6 +224,24 @@ int __cdecl ShimDisableHook(void* target) {
     auto it = g_shimmedHooks.find(target);
     if (it == g_shimmedHooks.end()) return 5;
     if (!it->second.enabled) return 7; // MH_ERROR_DISABLED
+
+    if (it->second.kind == ShimKind::ActorEntry) {
+        g_hookBridge.DisableLateUpdateRedirect();
+        it->second.enabled = false;
+        return 0;
+    }
+
+    if (it->second.kind == ShimKind::CameraProxy) {
+        if (!g_hookBridge.DisableCameraProxy(it->second.cameraRole, target)) return 9;
+        it->second.enabled = false;
+        return 0;
+    }
+
+    if (it->second.kind == ShimKind::CameraRedirect) {
+        g_hookBridge.DisableCameraRedirect(it->second.cameraRole);
+        it->second.enabled = false;
+        return 0;
+    }
 
     if (it->second.kind == ShimKind::DiagnosticObserver) {
         if (g_hasSharedHooks && g_sharedHooks.unregisterLogObserver) {
@@ -293,6 +378,7 @@ int BootManagedRe() {
     }
 
     void* gameAssembly = g_runtime.getGameAssembly ? g_runtime.getGameAssembly() : nullptr;
+    g_hookBridge.EnsureIl2CppResolved();
 
     StartupV2 startup{
         gameAssembly,
@@ -331,22 +417,27 @@ GakuStatus Activate(const GakuHostApi* host, void** pluginState) {
         g_hasAppearance = true;
     }
     if (g_runtime.gameRoot) {
-        g_desktopWorker.Configure(
-            std::filesystem::path(g_runtime.gameRoot) / L"gakumas-local" / L"re",
-            g_hasSharedHooks);
+        const auto reRoot = std::filesystem::path(g_runtime.gameRoot) / L"gakumas-local" / L"re";
+        g_desktopWorker.Configure(reRoot, g_hasSharedHooks);
+        g_autoTools.Configure(&g_host, reRoot, &g_desktopWorker, &Log);
     }
+    g_hookBridge.SetAsActiveInstance();
+    g_hookBridge.Configure(&g_host, &g_runtime, &g_hooks, &g_mainThread, &Log);
     *pluginState = &g_reInitStatus;
-    LogFormatted(GAKU_LOG_INFO, "Activated (shared-hooks=%s, desktop-ui=%s)",
+    LogFormatted(GAKU_LOG_INFO, "Activated (shared-hooks=%s, desktop-ui=%s, actor-entry=%s)",
         g_hasSharedHooks ? "available" : "absent",
-        g_hasDesktopUi ? "available" : "absent");
+        g_hasDesktopUi ? "available" : "absent",
+        g_hookBridge.HasActorEntry() ? "available" : "absent");
     return GAKU_OK;
 }
 
 void OnRuntimeReady(void*) {
     Log(GAKU_LOG_INFO, "onRuntimeReady: queued RE managed boot for first Unity main-thread tick");
+    g_autoTools.OnRuntimeReady();
 }
 
 void OnTick(void*, float) {
+    g_autoTools.OnTick();
     if (g_bootAttempted.exchange(true, std::memory_order_acq_rel)) return;
     const ULONGLONG started = GetTickCount64();
     g_reInitStatus = BootManagedRe();
@@ -380,7 +471,9 @@ void OnDesktopUi(void*) {
 }
 
 void Shutdown(void*) {
+    g_autoTools.Shutdown();
     g_desktopWorker.Stop();
+    g_hookBridge.ReleaseCameraControlBeforeShutdown();
     if (g_hasSharedHooks) {
         if (g_sharedHooks.unregisterInputCaptureProbe) {
             g_sharedHooks.unregisterInputCaptureProbe(g_sharedHooks.context);
@@ -397,6 +490,7 @@ void Shutdown(void*) {
     } else {
         Log(GAKU_LOG_INFO, "Shutdown complete");
     }
+    g_hookBridge.ShutdownAfterManaged();
 }
 
 } // namespace

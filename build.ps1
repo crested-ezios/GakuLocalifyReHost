@@ -72,7 +72,8 @@ try {
         (Join-Path $sdk.FullName 'shared'),
         (Join-Path $sdk.FullName 'um'),
         (Join-Path $sdk.FullName 'winrt'),
-        $hostNative
+        $hostNative,
+        (Join-Path $root 'include')
     )
     if ($loaderApiInclude) {
         $includePaths += $loaderApiInclude

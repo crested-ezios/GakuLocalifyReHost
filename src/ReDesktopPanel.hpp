@@ -12,43 +12,23 @@
 #include <windows.h>
 
 #include "GakuPlugin.h"
+#include "ReHostControl.hpp"
 #include <imgui.h>
-#include <nlohmann/json.hpp>
 
 #include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <condition_variable>
 #include <cstdint>
-#include <cstdio>
 #include <deque>
 #include <filesystem>
-#include <fstream>
 #include <map>
 #include <mutex>
-#include <set>
 #include <string>
 #include <thread>
 #include <vector>
 
 namespace GakuLocalifyReHost {
-
-struct RePluginEntry {
-    std::string id;
-    std::string name;
-    std::string version;
-    std::string author;
-    std::string punchline;
-    bool requiresRestart{false};
-    bool supportsHotEnable{true};
-    bool supportsHotDisable{true};
-    bool profileEnabled{false};
-    bool runtimeActive{false};
-    bool hasRuntimeState{false};
-    int runtimeStateCode{0};
-    std::vector<std::string> details;
-    std::string warning;
-};
 
 struct ReDesktopSnapshot {
     bool bootAttempted{false};
@@ -69,196 +49,6 @@ struct ReDesktopSnapshot {
     bool busy{false};
     uint64_t lastRefreshTickMs{0};
 };
-
-namespace detail {
-
-inline std::string WideToUtf8(const std::wstring& w) {
-    if (w.empty()) return {};
-    const int needed = WideCharToMultiByte(CP_UTF8, 0, w.data(), static_cast<int>(w.size()),
-        nullptr, 0, nullptr, nullptr);
-    if (needed <= 0) return {};
-    std::string out(static_cast<size_t>(needed), '\0');
-    WideCharToMultiByte(CP_UTF8, 0, w.data(), static_cast<int>(w.size()),
-        out.data(), needed, nullptr, nullptr);
-    return out;
-}
-
-inline bool ReadFileUtf8(const std::filesystem::path& path, std::string& outText) {
-    std::ifstream file(path, std::ios::binary);
-    if (!file) return false;
-    outText.assign((std::istreambuf_iterator<char>(file)), std::istreambuf_iterator<char>());
-    // Strip UTF-8 BOM if present.
-    if (outText.size() >= 3 &&
-        static_cast<unsigned char>(outText[0]) == 0xEF &&
-        static_cast<unsigned char>(outText[1]) == 0xBB &&
-        static_cast<unsigned char>(outText[2]) == 0xBF) {
-        outText.erase(0, 3);
-    }
-    return true;
-}
-
-inline bool WriteFileUtf8Atomic(const std::filesystem::path& path, const std::string& content, std::string& outError) {
-    const std::filesystem::path tempPath = path.wstring() + L".tmp";
-    {
-        std::ofstream file(tempPath, std::ios::binary | std::ios::trunc);
-        if (!file) {
-            outError = "无法写入临时配置文件: " + WideToUtf8(tempPath.wstring());
-            return false;
-        }
-        file.write(content.data(), static_cast<std::streamsize>(content.size()));
-        if (!file.good()) {
-            outError = "写入临时配置文件失败";
-            return false;
-        }
-    }
-    if (!MoveFileExW(tempPath.c_str(), path.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) {
-        const DWORD err = GetLastError();
-        DeleteFileW(tempPath.c_str());
-        outError = "原子替换 profile.json 失败 (Win32=" + std::to_string(err) + ")";
-        return false;
-    }
-    return true;
-}
-
-inline DWORD ResolveRePipePid(const std::filesystem::path& reRoot) {
-    std::string text;
-    if (ReadFileUtf8(reRoot / L"runtime.json", text)) {
-        try {
-            const auto j = nlohmann::json::parse(text);
-            if (j.contains("processId") && j["processId"].is_number_integer()) {
-                const uint32_t pid = j["processId"].get<uint32_t>();
-                if (pid != 0) return pid;
-            }
-        } catch (...) {}
-    }
-    return GetCurrentProcessId();
-}
-
-inline bool ExchangeNamedPipeJson(
-    const std::filesystem::path& reRoot,
-    const std::string& jsonLine,
-    std::string& outReplyLine,
-    std::string& outError) {
-    const DWORD pid = ResolveRePipePid(reRoot);
-    const std::wstring pipeName = L"\\\\.\\pipe\\gkms-localify-" + std::to_wstring(pid);
-
-    WaitNamedPipeW(pipeName.c_str(), 250);
-    HANDLE pipe = CreateFileW(
-        pipeName.c_str(),
-        GENERIC_READ | GENERIC_WRITE,
-        0,
-        nullptr,
-        OPEN_EXISTING,
-        0,
-        nullptr);
-    if (pipe == INVALID_HANDLE_VALUE) {
-        const DWORD err = GetLastError();
-        outError = "命名管道未连接 (pid=" + std::to_string(pid) + ", Win32=" + std::to_string(err) + ")";
-        return false;
-    }
-
-    struct ScopedHandle {
-        HANDLE h;
-        ~ScopedHandle() { if (h != INVALID_HANDLE_VALUE) CloseHandle(h); }
-    } guard{pipe};
-
-    const std::string payload = jsonLine + "\n";
-    DWORD written = 0;
-    if (!WriteFile(pipe, payload.data(), static_cast<DWORD>(payload.size()), &written, nullptr) ||
-        written != payload.size()) {
-        outError = "向 RE 命名管道发送命令失败 (Win32=" + std::to_string(GetLastError()) + ")";
-        return false;
-    }
-    FlushFileBuffers(pipe);
-
-    outReplyLine.clear();
-    char ch = 0;
-    DWORD read = 0;
-    while (ReadFile(pipe, &ch, 1, &read, nullptr) && read == 1) {
-        if (ch == '\n') break;
-        if (ch != '\r') outReplyLine.push_back(ch);
-        if (outReplyLine.size() > 65536) break;
-    }
-    if (outReplyLine.empty()) {
-        outError = "RE 命名管道未返回数据";
-        return false;
-    }
-    return true;
-}
-
-inline std::vector<RePluginEntry> ScanInstalledPlugins(
-    const std::filesystem::path& reRoot,
-    const std::set<std::string>& enabledIds) {
-    std::vector<RePluginEntry> result;
-    const std::filesystem::path pluginsDir = reRoot / L"plugins";
-    std::error_code ec;
-    if (!std::filesystem::exists(pluginsDir, ec)) return result;
-
-    std::vector<std::filesystem::path> dirs;
-    for (const auto& entry : std::filesystem::directory_iterator(pluginsDir, ec)) {
-        if (entry.is_directory()) dirs.push_back(entry.path());
-    }
-    std::sort(dirs.begin(), dirs.end());
-
-    std::set<std::string> seenIds;
-    std::set<std::string> duplicateIds;
-    std::vector<RePluginEntry> parsed;
-    for (const auto& dir : dirs) {
-        const std::filesystem::path manifestPath = dir / L"plugin.json";
-        if (!std::filesystem::exists(manifestPath, ec)) continue;
-        std::string text;
-        if (!ReadFileUtf8(manifestPath, text)) continue;
-        try {
-            const auto j = nlohmann::json::parse(text);
-            const std::string id = j.value("id", "");
-            if (id.empty()) continue;
-            if (!seenIds.insert(id).second) {
-                duplicateIds.insert(id);
-                continue;
-            }
-            RePluginEntry item;
-            item.id = id;
-            item.name = j.value("name", id);
-            item.version = j.value("version", "");
-            item.author = j.value("author", "");
-            item.punchline = j.value("punchline", "");
-            item.requiresRestart = j.value("requiresRestart", false);
-            item.supportsHotEnable = j.contains("canHotEnable") && j["canHotEnable"].is_boolean()
-                ? j["canHotEnable"].get<bool>() : !item.requiresRestart;
-            item.supportsHotDisable = j.contains("canHotDisable") && j["canHotDisable"].is_boolean()
-                ? j["canHotDisable"].get<bool>() : !item.requiresRestart;
-            item.profileEnabled = enabledIds.count(id) > 0;
-            parsed.push_back(std::move(item));
-        } catch (...) {}
-    }
-
-    for (auto& item : parsed) {
-        if (!duplicateIds.count(item.id)) {
-            result.push_back(std::move(item));
-        }
-    }
-    std::sort(result.begin(), result.end(), [](const RePluginEntry& a, const RePluginEntry& b) {
-        return a.id < b.id;
-    });
-    return result;
-}
-
-inline std::set<std::string> ReadProfileEnabledIds(const std::filesystem::path& reRoot) {
-    std::set<std::string> enabledIds;
-    std::string text;
-    if (!ReadFileUtf8(reRoot / L"profile.json", text)) return enabledIds;
-    try {
-        const auto j = nlohmann::json::parse(text);
-        if (j.contains("enabled") && j["enabled"].is_array()) {
-            for (const auto& v : j["enabled"]) {
-                if (v.is_string()) enabledIds.insert(v.get<std::string>());
-            }
-        }
-    } catch (...) {}
-    return enabledIds;
-}
-
-} // namespace detail
 
 class ReDesktopWorker {
 public:
@@ -396,162 +186,35 @@ private:
     }
 
     void RunRefresh(const std::filesystem::path& reRoot) {
-        const auto enabledIds = detail::ReadProfileEnabledIds(reRoot);
-        auto plugins = detail::ScanInstalledPlugins(reRoot, enabledIds);
-
-        std::string reply;
-        std::string pipeError;
-        bool pipeConnected = false;
-        std::string pipeSummary;
-        std::map<std::string, std::string> globalWarnings;
-
-        if (detail::ExchangeNamedPipeJson(reRoot, R"({"command":"status"})", reply, pipeError)) {
-            pipeConnected = true;
-            try {
-                const auto j = nlohmann::json::parse(reply);
-                pipeSummary = j.value("message", "");
-                std::set<std::string> activeSet;
-                if (j.contains("active") && j["active"].is_array()) {
-                    for (const auto& a : j["active"]) {
-                        if (a.is_string()) activeSet.insert(a.get<std::string>());
-                    }
-                }
-                if (j.contains("warnings") && j["warnings"].is_object()) {
-                    for (const auto& [k, v] : j["warnings"].items()) {
-                        if (v.is_string()) globalWarnings[k] = v.get<std::string>();
-                    }
-                }
-                for (auto& item : plugins) {
-                    item.runtimeActive = activeSet.count(item.id) > 0;
-                    if (globalWarnings.count(item.id)) item.warning = globalWarnings[item.id];
-                    if (j.contains("states") && j["states"].is_object() && j["states"].contains(item.id)) {
-                        const auto& st = j["states"][item.id];
-                        item.hasRuntimeState = true;
-                        item.runtimeStateCode = st.value("state", 0);
-                        item.runtimeActive = st.value("active", item.runtimeActive);
-                        if (st.contains("details") && st["details"].is_array()) {
-                            for (const auto& d : st["details"]) {
-                                if (d.is_string()) item.details.push_back(d.get<std::string>());
-                            }
-                        }
-                    }
-                }
-            } catch (const std::exception& e) {
-                pipeConnected = false;
-                pipeError = std::string("解析 RE 状态响应失败: ") + e.what();
-            }
-        }
-
+        auto live = detail::QueryLiveStatus(reRoot);
         std::lock_guard<std::mutex> lock(stateMutex_);
         snapshot_.hasPolled = true;
         snapshot_.lastRefreshTickMs = GetTickCount64();
-        snapshot_.pipeConnected = pipeConnected;
-        snapshot_.pipeSummary = std::move(pipeSummary);
-        snapshot_.pipeError = std::move(pipeError);
-        snapshot_.plugins = std::move(plugins);
-        snapshot_.globalWarnings = std::move(globalWarnings);
+        snapshot_.pipeConnected = live.pipeConnected;
+        snapshot_.pipeSummary = std::move(live.pipeSummary);
+        snapshot_.pipeError = std::move(live.pipeError);
+        snapshot_.plugins = std::move(live.plugins);
+        snapshot_.globalWarnings = std::move(live.globalWarnings);
     }
 
     void RunOpenPanel(const std::filesystem::path& reRoot) {
-        std::string reply;
-        std::string error;
-        bool ok = false;
-        std::string message;
-        if (detail::ExchangeNamedPipeJson(reRoot, R"({"command":"open-panel"})", reply, error)) {
-            try {
-                const auto j = nlohmann::json::parse(reply);
-                ok = j.value("success", false);
-                message = ok ? "已请求弹出 RE 游戏内面板 (Ctrl+U)" : j.value("message", "打开 RE 面板失败");
-            } catch (const std::exception& e) {
-                message = std::string("解析 open-panel 响应失败: ") + e.what();
-            }
-        } else {
-            message = error;
-        }
+        const auto res = detail::SendPipeCommand(reRoot, "open-panel");
         {
             std::lock_guard<std::mutex> lock(stateMutex_);
-            snapshot_.lastActionOk = ok;
-            snapshot_.lastActionMessage = message;
+            snapshot_.lastActionOk = res.ok;
+            snapshot_.lastActionMessage = res.ok
+                ? "已请求弹出 RE 游戏内面板 (Ctrl+U)"
+                : (res.message.empty() ? "打开 RE 面板失败" : res.message);
         }
         RunRefresh(reRoot);
     }
 
     void RunTogglePlugin(const std::filesystem::path& reRoot, const std::string& pluginId, bool enable) {
-        const std::filesystem::path profilePath = reRoot / L"profile.json";
-        const std::filesystem::path editLockPath = reRoot / L"profile.edit";
-
-        // Acquire RE's profile.edit cooperative lock briefly so writes do not race ProfileEditor.
-        HANDLE lockHandle = INVALID_HANDLE_VALUE;
-        for (int attempt = 0; attempt < 20; ++attempt) {
-            lockHandle = CreateFileW(
-                editLockPath.c_str(),
-                GENERIC_WRITE,
-                0,
-                nullptr,
-                OPEN_ALWAYS,
-                FILE_ATTRIBUTE_NORMAL | FILE_FLAG_DELETE_ON_CLOSE,
-                nullptr);
-            if (lockHandle != INVALID_HANDLE_VALUE) break;
-            Sleep(25);
-        }
-
-        std::string writeError;
-        bool wroteOk = false;
-        {
-            nlohmann::json profile = nlohmann::json::object();
-            std::string existingText;
-            if (detail::ReadFileUtf8(profilePath, existingText)) {
-                try {
-                    profile = nlohmann::json::parse(existingText);
-                } catch (...) {
-                    profile = nlohmann::json::object();
-                }
-            }
-            if (!profile.is_object()) profile = nlohmann::json::object();
-            std::vector<std::string> enabledList;
-            if (profile.contains("enabled") && profile["enabled"].is_array()) {
-                for (const auto& v : profile["enabled"]) {
-                    if (v.is_string()) {
-                        const auto s = v.get<std::string>();
-                        if (s != pluginId && std::find(enabledList.begin(), enabledList.end(), s) == enabledList.end()) {
-                            enabledList.push_back(s);
-                        }
-                    }
-                }
-            }
-            if (enable) enabledList.push_back(pluginId);
-            profile["enabled"] = enabledList;
-            wroteOk = detail::WriteFileUtf8Atomic(profilePath, profile.dump(2), writeError);
-        }
-
-        if (lockHandle != INVALID_HANDLE_VALUE) CloseHandle(lockHandle);
-
-        if (!wroteOk) {
-            std::lock_guard<std::mutex> lock(stateMutex_);
-            snapshot_.lastActionOk = false;
-            snapshot_.lastActionMessage = writeError;
-            return;
-        }
-
-        std::string reply;
-        std::string pipeError;
-        bool ok = true;
-        std::string actionMsg = (enable ? "已保存启用 " : "已保存停用 ") + pluginId;
-        if (detail::ExchangeNamedPipeJson(reRoot, R"({"command":"reload-profile"})", reply, pipeError)) {
-            try {
-                const auto j = nlohmann::json::parse(reply);
-                ok = j.value("success", true);
-                const std::string replyMsg = j.value("message", "");
-                if (!replyMsg.empty()) actionMsg += " -> " + replyMsg;
-            } catch (...) {}
-        } else {
-            actionMsg += "（管道未连接，配置将在下次启动时生效）";
-        }
-
+        const auto res = detail::SetPluginEnabled(reRoot, pluginId, enable);
         {
             std::lock_guard<std::mutex> lock(stateMutex_);
-            snapshot_.lastActionOk = ok;
-            snapshot_.lastActionMessage = actionMsg;
+            snapshot_.lastActionOk = res.ok;
+            snapshot_.lastActionMessage = res.message;
         }
         RunRefresh(reRoot);
     }
