@@ -17,6 +17,7 @@
 #include <cstdarg>
 #include <cstdio>
 #include <filesystem>
+#include <iterator>
 #include <mutex>
 #include <string>
 #include <unordered_map>
@@ -520,11 +521,14 @@ extern "C" GAKU_PLUGIN_EXPORT GakuStatus GakuPlugin_QueryMetadata(
     if (requestedAbi != GAKU_METADATA_ABI_VERSION) return GAKU_E_VERSION;
     if (!output) return GAKU_E_INVALID_ARGUMENT;
     if (outputSize < sizeof(GakuPluginMetadataV1)) return GAKU_E_SIZE;
+    static const char* const kMaintainers[] = {"crested-ezios"};
     GakuPluginMetadataV1 m{};
     m.abiVersion = GAKU_METADATA_ABI_VERSION;
     m.structSize = sizeof(m);
     m.summary = "Hosts gkms-localify-dmm-RE inside GakuLoader with cooperative DXGI SwapChain and diagnostic hooks.";
-    m.originalAuthor = "chihya72 / crested-ezios";
+    m.originalAuthor = "chihya72";
+    m.maintainerCount = static_cast<uint32_t>(std::size(kMaintainers));
+    m.maintainers = kMaintainers;
     m.license = "MIT";
     *output = m;
     return GAKU_OK;

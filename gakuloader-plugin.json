@@ -10,7 +10,9 @@
     "zh-Hans": "在 GakuLoader 宿主内协同承载 gkms-localify-dmm-RE 运行时与 DXGI SwapChain 叠加层。"
   },
   "authors": [
-    "chihya72",
+    "chihya72"
+  ],
+  "maintainers": [
     "crested-ezios"
   ],
   "license": "MIT",
