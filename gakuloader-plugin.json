@@ -1,0 +1,48 @@
+{
+  "schema": "gakuloader-plugin/1",
+  "id": "gkms.re.host",
+  "kind": "plugin",
+  "systemPlugin": false,
+  "name": "Gakumas Localify RE Host",
+  "summary": "Hosts gkms-localify-dmm-RE inside GakuLoader with cooperative DXGI SwapChain and diagnostic hooks.",
+  "localizedSummaries": {
+    "en": "Hosts gkms-localify-dmm-RE inside GakuLoader with cooperative DXGI SwapChain and diagnostic hooks.",
+    "zh-Hans": "在 GakuLoader 宿主内协同承载 gkms-localify-dmm-RE 运行时与 DXGI SwapChain 叠加层。"
+  },
+  "authors": [
+    "chihya72",
+    "crested-ezios"
+  ],
+  "license": "MIT",
+  "categories": [
+    "localization",
+    "compatibility"
+  ],
+  "tags": [
+    "localify",
+    "translation",
+    "host"
+  ],
+  "links": {
+    "repository": "https://github.com/crested-ezios/GakuLocalifyReHost",
+    "issues": "https://github.com/crested-ezios/GakuLocalifyReHost/issues",
+    "homepage": "https://github.com/crested-ezios/GakuLocalifyReHost"
+  },
+  "compatibility": {
+    "minLoaderVersion": ">=1.1.0",
+    "abiVersion": 1
+  },
+  "dependencies": [],
+  "conflicts": [],
+  "release": {
+    "provider": "github-releases",
+    "assetPattern": "GakuLocalifyReHost-*-win-x64.zip",
+    "prereleaseAssetPattern": "GakuLocalifyReHost-*-win-x64.zip"
+  },
+  "install": {
+    "layout": "plugins-root",
+    "entryDll": "GakuLocalifyReHost.dll",
+    "auxiliaryDlls": [],
+    "preservePaths": []
+  }
+}
