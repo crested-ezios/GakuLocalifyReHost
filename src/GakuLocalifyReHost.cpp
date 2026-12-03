@@ -24,6 +24,7 @@
 
 #include "GakuPlugin.h"
 #include "GakuPluginMetadata.h"
+#include "GakuLanguage.h"
 #include "GakuSharedHooks.h"
 #include "ReAutoToolsAdapter.hpp"
 #include "ReDesktopPanel.hpp"
@@ -44,6 +45,8 @@ GakuDesktopUiService g_desktopUi{};
 bool g_hasDesktopUi = false;
 GakuAppearanceService g_appearance{};
 bool g_hasAppearance = false;
+GakuLanguageServiceV1 g_language{};
+bool g_hasLanguage = false;
 GakuLocalifyReHost::ReDesktopWorker g_desktopWorker;
 GakuLocalifyReHost::ReAutoToolsAdapter g_autoTools;
 GakuLocalifyReHost::ReHookBridge g_hookBridge;
@@ -417,6 +420,13 @@ GakuStatus Activate(const GakuHostApi* host, void** pluginState) {
         g_appearance.getAppearance) {
         g_hasAppearance = true;
     }
+    if (host->queryService(host->hostContext, GAKU_SERVICE_LANGUAGE,
+            GAKU_LANGUAGE_VERSION, sizeof(g_language), &g_language) == GAKU_OK &&
+        g_language.abiVersion == GAKU_LANGUAGE_VERSION &&
+        g_language.structSize >= sizeof(g_language) &&
+        g_language.getLanguage != nullptr) {
+        g_hasLanguage = true;
+    }
     if (g_runtime.gameRoot) {
         const auto reRoot = std::filesystem::path(g_runtime.gameRoot) / L"gakumas-local" / L"re";
         g_desktopWorker.Configure(reRoot, g_hasSharedHooks);
@@ -463,12 +473,21 @@ void OnDesktopUi(void*) {
         std::lock_guard<std::mutex> lock(g_shimMutex);
         hookCount = g_shimmedHooks.size();
     }
+    uint32_t activeLanguage = GAKU_LANGUAGE_ENGLISH;
+    if (g_hasLanguage && g_language.getLanguage) {
+        GakuUiLanguageV1 lang{};
+        if (g_language.getLanguage(sizeof(lang), &lang) == GAKU_OK &&
+            lang.abiVersion == GAKU_LANGUAGE_VERSION &&
+            lang.structSize >= sizeof(lang)) {
+            activeLanguage = lang.language;
+        }
+    }
     g_desktopWorker.UpdateBootStatus(g_bootAttempted.load(std::memory_order_acquire), g_reInitStatus, hookCount);
     GakuLocalifyReHost::RenderReDesktopPanel(
         g_desktopUi,
         g_hasAppearance ? &g_appearance : nullptr,
         g_desktopWorker,
-        kHostVersion);
+        activeLanguage);
 }
 
 void Shutdown(void*) {

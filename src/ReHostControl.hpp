@@ -11,9 +11,12 @@
 #endif
 #include <windows.h>
 
+#include "GakuLanguage.h"
+
 #include <nlohmann/json.hpp>
 
 #include <algorithm>
+#include <array>
 #include <cstdint>
 #include <filesystem>
 #include <fstream>
@@ -25,6 +28,276 @@
 #include <vector>
 
 namespace GakuLocalifyReHost {
+
+enum class ReControlCode {
+    None = 0,
+    Ok,
+    CommandFailed,
+    EmptyPluginId,
+    PluginNotFound,
+    SettingsNotObject,
+    UnknownAction,
+    TempFileOpenFailed,
+    TempFileWriteFailed,
+    ProfileReplaceFailed,
+    PipeDisconnected,
+    PipeBusy,
+    PipeWriteFailed,
+    PipeNoData,
+    PipeParseFailed,
+    StatusParseFailed,
+    OpenPanelSent,
+    OpenPanelFailed,
+    PluginEnabledSaved,
+    PluginDisabledSaved,
+    SettingsUpdated,
+};
+
+struct ReStatusDetail {
+    ReControlCode code{ReControlCode::None};
+    uint32_t pid{0};
+    uint32_t win32Error{0};
+    std::string target;
+    std::string detail;
+    bool pipeConnected{false};
+};
+
+struct ReControlStrings {
+    const char* ok;
+    const char* commandFailed;
+    const char* emptyPluginId;
+    const char* pluginNotFoundPrefix;
+    const char* settingsNotObject;
+    const char* unknownActionPrefix;
+    const char* tempFileOpenPrefix;
+    const char* tempFileWriteFailed;
+    const char* profileReplacePrefix;
+    const char* pipeDisconnectedPrefix;
+    const char* pipeDisconnectedHint;
+    const char* pipeBusyPrefix;
+    const char* pipeBusyHint;
+    const char* pipeWriteFailedPrefix;
+    const char* pipeNoData;
+    const char* pipeParseFailedPrefix;
+    const char* statusParseFailedPrefix;
+    const char* openPanelSent;
+    const char* openPanelFailed;
+    const char* openPanelFailedPrefix;
+    const char* pluginEnableSavedPrefix;
+    const char* pluginEnableSavedSuffix;
+    const char* pluginDisableSavedPrefix;
+    const char* pluginDisableSavedSuffix;
+    const char* settingsUpdatedPrefix;
+    const char* settingsUpdatedSuffix;
+    const char* pendingRestartOfflineSuffix;
+};
+
+inline const ReControlStrings& GetReControlStrings(uint32_t language) {
+    static constexpr std::array<ReControlStrings, 4> kTable{{
+        // 0 = English (GAKU_LANGUAGE_ENGLISH)
+        {
+            "OK",
+            "Command failed.",
+            "plugin_id is required.",
+            "Installed RE plugin not found: ",
+            "Settings must be a JSON object.",
+            "Unknown action: ",
+            "Failed to open temporary profile file: ",
+            "Failed to write temporary profile file.",
+            "Failed to replace profile.json",
+            "Named pipe disconnected",
+            "Ensure RE runtime is running.",
+            "Named pipe busy",
+            "Retry shortly.",
+            "Failed to send command to RE named pipe",
+            "RE named pipe returned no data.",
+            "Failed to parse RE pipe response: ",
+            "Failed to parse RE status response: ",
+            "Requested RE panel (Ctrl+U).",
+            "Failed to open RE panel.",
+            "Failed to open RE panel: ",
+            "Saved enable for ",
+            "",
+            "Saved disable for ",
+            "",
+            "Updated settings for ",
+            "",
+            " (pipe disconnected; applies on next launch).",
+        },
+        // 1 = Simplified Chinese (GAKU_LANGUAGE_SIMPLIFIED_CHINESE)
+        {
+            "成功",
+            "命令执行失败。",
+            "plugin_id 不能为空。",
+            "未找到已安装的 RE 插件：",
+            "settings 必须是 JSON 对象。",
+            "未知操作：",
+            "无法打开临时配置文件：",
+            "写入临时配置文件失败。",
+            "替换 profile.json 失败",
+            "命名管道未连接",
+            "请确认 RE 运行时已启动。",
+            "命名管道忙",
+            "请稍后重试。",
+            "向 RE 命名管道发送命令失败",
+            "RE 命名管道未返回数据。",
+            "解析 RE 管道响应失败：",
+            "解析 RE 状态响应失败：",
+            "已请求弹出 RE 面板 (Ctrl+U)。",
+            "打开 RE 面板失败。",
+            "打开 RE 面板失败：",
+            "已保存启用 ",
+            "",
+            "已保存停用 ",
+            "",
+            "已更新 ",
+            " 配置",
+            "（管道未连接，将在下次启动时生效）。",
+        },
+        // 2 = Traditional Chinese (GAKU_LANGUAGE_TRADITIONAL_CHINESE)
+        {
+            "成功",
+            "命令執行失敗。",
+            "plugin_id 不能為空。",
+            "找不到已安裝的 RE 外掛：",
+            "settings 必須是 JSON 物件。",
+            "未知操作：",
+            "無法開啟暫存設定檔：",
+            "寫入暫存設定檔失敗。",
+            "取代 profile.json 失敗",
+            "具名管道未連線",
+            "請確認 RE 執行階段已啟動。",
+            "具名管道忙碌中",
+            "請稍後重試。",
+            "傳送命令至 RE 具名管道失敗",
+            "RE 具名管道未傳回資料。",
+            "解析 RE 管道回應失敗：",
+            "解析 RE 狀態回應失敗：",
+            "已請求開啟 RE 面板 (Ctrl+U)。",
+            "開啟 RE 面板失敗。",
+            "開啟 RE 面板失敗：",
+            "已儲存啟用 ",
+            "",
+            "已儲存停用 ",
+            "",
+            "已更新 ",
+            " 設定",
+            "（管道未連線，將於下次啟動時生效）。",
+        },
+        // 3 = Japanese (GAKU_LANGUAGE_JAPANESE)
+        {
+            "OK",
+            "コマンドの実行に失敗しました。",
+            "plugin_id を指定してください。",
+            "インストール済みの RE プラグインが見つかりません: ",
+            "settings は JSON オブジェクトである必要があります。",
+            "不明な操作です: ",
+            "一時設定ファイルを開けませんでした: ",
+            "一時設定ファイルの書き込みに失敗しました。",
+            "profile.json の置換に失敗しました",
+            "名前付きパイプが未接続です",
+            "RE ランタイムが起動しているか確認してください。",
+            "名前付きパイプがビジー状態です",
+            "しばらくしてから再試行してください。",
+            "RE 名前付きパイプへのコマンド送信に失敗しました",
+            "RE 名前付きパイプからデータが返されませんでした。",
+            "RE パイプ応答の解析に失敗しました: ",
+            "RE 状態応答の解析に失敗しました: ",
+            "RE パネルの表示を要求しました (Ctrl+U)。",
+            "RE パネルを開けませんでした。",
+            "RE パネルを開けませんでした: ",
+            "",
+            " の有効化を保存しました",
+            "",
+            " の無効化を保存しました",
+            "",
+            " の設定を更新しました",
+            "（パイプ未接続のため次回起動時に適用）。",
+        },
+    }};
+    const uint32_t idx = (language < kTable.size()) ? language : GAKU_LANGUAGE_ENGLISH;
+    return kTable[idx];
+}
+
+inline std::string FormatControlMessage(const ReStatusDetail& info, uint32_t language) {
+    const ReControlStrings& s = GetReControlStrings(language);
+    switch (info.code) {
+        case ReControlCode::None:
+            return {};
+        case ReControlCode::Ok:
+            return info.detail.empty() ? std::string(s.ok) : info.detail;
+        case ReControlCode::CommandFailed:
+            return info.detail.empty() ? std::string(s.commandFailed) : info.detail;
+        case ReControlCode::EmptyPluginId:
+            return s.emptyPluginId;
+        case ReControlCode::PluginNotFound:
+            return std::string(s.pluginNotFoundPrefix) + info.target;
+        case ReControlCode::SettingsNotObject:
+            return s.settingsNotObject;
+        case ReControlCode::UnknownAction:
+            return std::string(s.unknownActionPrefix) + info.target;
+        case ReControlCode::TempFileOpenFailed:
+            return std::string(s.tempFileOpenPrefix) + info.target;
+        case ReControlCode::TempFileWriteFailed:
+            return s.tempFileWriteFailed;
+        case ReControlCode::ProfileReplaceFailed:
+            return std::string(s.profileReplacePrefix) +
+                " (Win32=" + std::to_string(info.win32Error) + ")";
+        case ReControlCode::PipeDisconnected:
+            return std::string(s.pipeDisconnectedPrefix) +
+                " (pid=" + std::to_string(info.pid) +
+                ", Win32=" + std::to_string(info.win32Error) + "). " +
+                s.pipeDisconnectedHint;
+        case ReControlCode::PipeBusy:
+            return std::string(s.pipeBusyPrefix) +
+                " (pid=" + std::to_string(info.pid) +
+                ", Win32=" + std::to_string(info.win32Error) + "). " +
+                s.pipeBusyHint;
+        case ReControlCode::PipeWriteFailed:
+            return std::string(s.pipeWriteFailedPrefix) +
+                " (Win32=" + std::to_string(info.win32Error) + ")";
+        case ReControlCode::PipeNoData:
+            return s.pipeNoData;
+        case ReControlCode::PipeParseFailed:
+            return std::string(s.pipeParseFailedPrefix) + info.detail;
+        case ReControlCode::StatusParseFailed:
+            return std::string(s.statusParseFailedPrefix) + info.detail;
+        case ReControlCode::OpenPanelSent:
+            return s.openPanelSent;
+        case ReControlCode::OpenPanelFailed:
+            return info.detail.empty()
+                ? std::string(s.openPanelFailed)
+                : (std::string(s.openPanelFailedPrefix) + info.detail);
+        case ReControlCode::PluginEnabledSaved: {
+            std::string msg = std::string(s.pluginEnableSavedPrefix) + info.target + s.pluginEnableSavedSuffix;
+            if (info.pipeConnected) {
+                if (!info.detail.empty()) msg += " -> " + info.detail;
+            } else {
+                msg += s.pendingRestartOfflineSuffix;
+            }
+            return msg;
+        }
+        case ReControlCode::PluginDisabledSaved: {
+            std::string msg = std::string(s.pluginDisableSavedPrefix) + info.target + s.pluginDisableSavedSuffix;
+            if (info.pipeConnected) {
+                if (!info.detail.empty()) msg += " -> " + info.detail;
+            } else {
+                msg += s.pendingRestartOfflineSuffix;
+            }
+            return msg;
+        }
+        case ReControlCode::SettingsUpdated: {
+            std::string msg = std::string(s.settingsUpdatedPrefix) + info.target + s.settingsUpdatedSuffix;
+            if (info.pipeConnected) {
+                if (!info.detail.empty()) msg += " -> " + info.detail;
+            } else {
+                msg += s.pendingRestartOfflineSuffix;
+            }
+            return msg;
+        }
+    }
+    return {};
+}
 
 struct RePluginEntry {
     std::string id;
@@ -49,6 +322,7 @@ struct ReLiveStatus {
     bool pipeConnected{false};
     std::string pipeSummary;
     std::string pipeError;
+    ReStatusDetail pipeErrorDetail{};
     std::vector<RePluginEntry> plugins;
     std::map<std::string, std::string> globalWarnings;
     std::vector<std::string> enabledIds;
@@ -61,6 +335,8 @@ struct ReCommandResult {
     bool reloadSuccess{false};
     std::string message;
     std::string pipeError;
+    ReStatusDetail statusDetail{};
+    ReStatusDetail pipeErrorDetail{};
     nlohmann::json reply = nlohmann::json::object();
 };
 
@@ -100,24 +376,27 @@ inline bool ReadFileUtf8(const std::filesystem::path& path, std::string& outText
     return true;
 }
 
-inline bool WriteFileUtf8Atomic(const std::filesystem::path& path, const std::string& content, std::string& outError) {
+inline bool WriteFileUtf8Atomic(
+    const std::filesystem::path& path,
+    const std::string& content,
+    ReStatusDetail& outError) {
     const std::filesystem::path tempPath = path.wstring() + L".tmp";
     {
         std::ofstream file(tempPath, std::ios::binary | std::ios::trunc);
         if (!file) {
-            outError = "无法写入临时配置文件: " + WideToUtf8(tempPath.wstring());
+            outError = {ReControlCode::TempFileOpenFailed, 0, 0, WideToUtf8(tempPath.wstring()), {}, false};
             return false;
         }
         file.write(content.data(), static_cast<std::streamsize>(content.size()));
         if (!file.good()) {
-            outError = "写入临时配置文件失败";
+            outError = {ReControlCode::TempFileWriteFailed, 0, 0, {}, {}, false};
             return false;
         }
     }
     if (!MoveFileExW(tempPath.c_str(), path.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) {
         const DWORD err = GetLastError();
         DeleteFileW(tempPath.c_str());
-        outError = "原子替换 profile.json 失败 (Win32=" + std::to_string(err) + ")";
+        outError = {ReControlCode::ProfileReplaceFailed, 0, static_cast<uint32_t>(err), {}, {}, false};
         return false;
     }
     return true;
@@ -141,7 +420,7 @@ inline bool ExchangeNamedPipeJson(
     const std::filesystem::path& reRoot,
     const std::string& jsonLine,
     std::string& outReplyLine,
-    std::string& outError) {
+    ReStatusDetail& outError) {
     std::lock_guard<std::mutex> pipeLock(PipeMutex());
     const DWORD pid = ResolveRePipePid(reRoot);
     const std::wstring pipeName = L"\\\\.\\pipe\\gkms-localify-" + std::to_wstring(pid);
@@ -160,13 +439,27 @@ inline bool ExchangeNamedPipeJson(
         if (pipe != INVALID_HANDLE_VALUE) break;
         const DWORD err = GetLastError();
         if (err != ERROR_PIPE_BUSY) {
-            outError = "命名管道未连接 (pid=" + std::to_string(pid) + ", Win32=" + std::to_string(err) + ")";
+            outError = {
+                ReControlCode::PipeDisconnected,
+                static_cast<uint32_t>(pid),
+                static_cast<uint32_t>(err),
+                {},
+                {},
+                false
+            };
             return false;
         }
         Sleep(40);
     }
     if (pipe == INVALID_HANDLE_VALUE) {
-        outError = "命名管道忙 (pid=" + std::to_string(pid) + ", Win32=" + std::to_string(GetLastError()) + ")";
+        outError = {
+            ReControlCode::PipeBusy,
+            static_cast<uint32_t>(pid),
+            static_cast<uint32_t>(GetLastError()),
+            {},
+            {},
+            false
+        };
         return false;
     }
 
@@ -179,7 +472,14 @@ inline bool ExchangeNamedPipeJson(
     DWORD written = 0;
     if (!WriteFile(pipe, payload.data(), static_cast<DWORD>(payload.size()), &written, nullptr) ||
         written != payload.size()) {
-        outError = "向 RE 命名管道发送命令失败 (Win32=" + std::to_string(GetLastError()) + ")";
+        outError = {
+            ReControlCode::PipeWriteFailed,
+            static_cast<uint32_t>(pid),
+            static_cast<uint32_t>(GetLastError()),
+            {},
+            {},
+            false
+        };
         return false;
     }
     FlushFileBuffers(pipe);
@@ -193,7 +493,7 @@ inline bool ExchangeNamedPipeJson(
         if (outReplyLine.size() > 262144) break;
     }
     if (outReplyLine.empty()) {
-        outError = "RE 命名管道未返回数据";
+        outError = {ReControlCode::PipeNoData, static_cast<uint32_t>(pid), 0, {}, {}, false};
         return false;
     }
     return true;
@@ -318,7 +618,7 @@ inline ReLiveStatus QueryLiveStatus(const std::filesystem::path& reRoot) {
     status.plugins = ScanInstalledPlugins(reRoot, enabledSet);
 
     std::string reply;
-    if (ExchangeNamedPipeJson(reRoot, R"({"command":"status"})", reply, status.pipeError)) {
+    if (ExchangeNamedPipeJson(reRoot, R"({"command":"status"})", reply, status.pipeErrorDetail)) {
         status.pipeConnected = true;
         try {
             const auto j = nlohmann::json::parse(reply);
@@ -352,16 +652,19 @@ inline ReLiveStatus QueryLiveStatus(const std::filesystem::path& reRoot) {
             }
         } catch (const std::exception& e) {
             status.pipeConnected = false;
-            status.pipeError = std::string("解析 RE 状态响应失败: ") + e.what();
+            status.pipeErrorDetail = {ReControlCode::StatusParseFailed, 0, 0, {}, e.what(), false};
+            status.pipeError = FormatControlMessage(status.pipeErrorDetail, GAKU_LANGUAGE_ENGLISH);
         }
+    } else {
+        status.pipeError = FormatControlMessage(status.pipeErrorDetail, GAKU_LANGUAGE_ENGLISH);
     }
     return status;
 }
 
 inline bool MutateProfileJsonAtomic(
     const std::filesystem::path& reRoot,
-    const std::function<bool(nlohmann::json& profile, std::string& err)>& mutator,
-    std::string& outError) {
+    const std::function<bool(nlohmann::json& profile, ReStatusDetail& err)>& mutator,
+    ReStatusDetail& outError) {
     std::lock_guard<std::mutex> guard(ProfileMutex());
     const std::filesystem::path profilePath = reRoot / L"profile.json";
     const std::filesystem::path editLockPath = reRoot / L"profile.edit";
@@ -413,7 +716,9 @@ inline ReCommandResult SendPipeCommand(
     if (!pluginArg.empty()) req["plugin"] = pluginArg;
 
     std::string replyLine;
-    if (!ExchangeNamedPipeJson(reRoot, req.dump(), replyLine, res.pipeError)) {
+    if (!ExchangeNamedPipeJson(reRoot, req.dump(), replyLine, res.pipeErrorDetail)) {
+        res.statusDetail = res.pipeErrorDetail;
+        res.pipeError = FormatControlMessage(res.pipeErrorDetail, GAKU_LANGUAGE_ENGLISH);
         res.message = res.pipeError;
         return res;
     }
@@ -422,10 +727,20 @@ inline ReCommandResult SendPipeCommand(
         res.reply = nlohmann::json::parse(replyLine);
         res.ok = res.reply.value("success", false);
         res.reloadSuccess = res.ok;
-        res.message = res.reply.value("message", res.ok ? "ok" : "command failed");
+        const std::string replyMsg = res.reply.value("message", "");
+        res.statusDetail = {
+            res.ok ? ReControlCode::Ok : ReControlCode::CommandFailed,
+            0,
+            0,
+            command,
+            replyMsg,
+            true
+        };
+        res.message = FormatControlMessage(res.statusDetail, GAKU_LANGUAGE_ENGLISH);
     } catch (const std::exception& e) {
         res.ok = false;
-        res.message = std::string("解析 RE 管道响应失败: ") + e.what();
+        res.statusDetail = {ReControlCode::PipeParseFailed, 0, 0, command, e.what(), true};
+        res.message = FormatControlMessage(res.statusDetail, GAKU_LANGUAGE_ENGLISH);
     }
     return res;
 }
@@ -436,7 +751,8 @@ inline ReCommandResult SetPluginEnabled(
     bool enable) {
     ReCommandResult res;
     if (pluginId.empty()) {
-        res.message = "plugin_id 不能为空";
+        res.statusDetail = {ReControlCode::EmptyPluginId, 0, 0, {}, {}, false};
+        res.message = FormatControlMessage(res.statusDetail, GAKU_LANGUAGE_ENGLISH);
         return res;
     }
 
@@ -445,13 +761,14 @@ inline ReCommandResult SetPluginEnabled(
         const bool exists = std::any_of(installed.begin(), installed.end(),
             [&](const RePluginEntry& e) { return e.id == pluginId; });
         if (!exists) {
-            res.message = "未找到已安装的 RE 插件: " + pluginId;
+            res.statusDetail = {ReControlCode::PluginNotFound, 0, 0, pluginId, {}, false};
+            res.message = FormatControlMessage(res.statusDetail, GAKU_LANGUAGE_ENGLISH);
             return res;
         }
     }
 
-    std::string writeError;
-    const bool wroteOk = MutateProfileJsonAtomic(reRoot, [&](nlohmann::json& profile, std::string&) {
+    ReStatusDetail writeError;
+    const bool wroteOk = MutateProfileJsonAtomic(reRoot, [&](nlohmann::json& profile, ReStatusDetail&) {
         std::vector<std::string> enabledList;
         if (profile.contains("enabled") && profile["enabled"].is_array()) {
             for (const auto& v : profile["enabled"]) {
@@ -469,22 +786,27 @@ inline ReCommandResult SetPluginEnabled(
     }, writeError);
 
     if (!wroteOk) {
-        res.message = writeError;
+        res.statusDetail = writeError;
+        res.message = FormatControlMessage(res.statusDetail, GAKU_LANGUAGE_ENGLISH);
         return res;
     }
 
     const auto pipeRes = SendPipeCommand(reRoot, "reload-profile");
     res.pipeConnected = pipeRes.pipeConnected;
+    res.pipeErrorDetail = pipeRes.pipeErrorDetail;
     res.pipeError = pipeRes.pipeError;
     res.reply = pipeRes.reply;
     res.reloadSuccess = pipeRes.pipeConnected ? pipeRes.ok : false;
     res.ok = pipeRes.pipeConnected ? pipeRes.ok : true;
-    res.message = (enable ? "已保存启用 " : "已保存停用 ") + pluginId;
-    if (pipeRes.pipeConnected) {
-        if (!pipeRes.message.empty()) res.message += " -> " + pipeRes.message;
-    } else {
-        res.message += "（管道未连接，配置将在下次启动时生效）";
-    }
+    res.statusDetail = {
+        enable ? ReControlCode::PluginEnabledSaved : ReControlCode::PluginDisabledSaved,
+        0,
+        0,
+        pluginId,
+        pipeRes.pipeConnected ? pipeRes.statusDetail.detail : std::string{},
+        pipeRes.pipeConnected
+    };
+    res.message = FormatControlMessage(res.statusDetail, GAKU_LANGUAGE_ENGLISH);
     return res;
 }
 
@@ -497,7 +819,8 @@ inline ReCommandResult UpdatePluginSettings(
     nlohmann::json& outEffectiveSettings) {
     ReCommandResult res;
     if (pluginId.empty()) {
-        res.message = "plugin_id 不能为空";
+        res.statusDetail = {ReControlCode::EmptyPluginId, 0, 0, {}, {}, false};
+        res.message = FormatControlMessage(res.statusDetail, GAKU_LANGUAGE_ENGLISH);
         return res;
     }
 
@@ -510,12 +833,13 @@ inline ReCommandResult UpdatePluginSettings(
             outEffectiveSettings = nlohmann::json::object();
         }
         res.ok = true;
+        res.statusDetail = {ReControlCode::Ok, 0, 0, pluginId, {}, false};
         res.message = "ok";
         return res;
     }
 
-    std::string writeError;
-    const bool wroteOk = MutateProfileJsonAtomic(reRoot, [&](nlohmann::json& profile, std::string& err) {
+    ReStatusDetail writeError;
+    const bool wroteOk = MutateProfileJsonAtomic(reRoot, [&](nlohmann::json& profile, ReStatusDetail& err) {
         if (!profile.contains("settings") || !profile["settings"].is_object()) {
             profile["settings"] = nlohmann::json::object();
         }
@@ -527,7 +851,7 @@ inline ReCommandResult UpdatePluginSettings(
         }
         if (action == "set") {
             if (!settingsObj.is_object()) {
-                err = "settings 必须是 JSON object";
+                err = {ReControlCode::SettingsNotObject, 0, 0, pluginId, {}, false};
                 return false;
             }
             if (replace || !allSettings.contains(pluginId) || !allSettings[pluginId].is_object()) {
@@ -544,27 +868,32 @@ inline ReCommandResult UpdatePluginSettings(
             outEffectiveSettings = allSettings[pluginId];
             return true;
         }
-        err = "未知 action: " + action;
+        err = {ReControlCode::UnknownAction, 0, 0, action, {}, false};
         return false;
     }, writeError);
 
     if (!wroteOk) {
-        res.message = writeError;
+        res.statusDetail = writeError;
+        res.message = FormatControlMessage(res.statusDetail, GAKU_LANGUAGE_ENGLISH);
         return res;
     }
 
     const auto pipeRes = SendPipeCommand(reRoot, "reload-profile");
     res.pipeConnected = pipeRes.pipeConnected;
+    res.pipeErrorDetail = pipeRes.pipeErrorDetail;
     res.pipeError = pipeRes.pipeError;
     res.reply = pipeRes.reply;
     res.reloadSuccess = pipeRes.pipeConnected ? pipeRes.ok : false;
     res.ok = pipeRes.pipeConnected ? pipeRes.ok : true;
-    res.message = "已更新 " + pluginId + " 配置";
-    if (pipeRes.pipeConnected) {
-        if (!pipeRes.message.empty()) res.message += " -> " + pipeRes.message;
-    } else {
-        res.message += "（管道未连接，配置将在下次启动时生效）";
-    }
+    res.statusDetail = {
+        ReControlCode::SettingsUpdated,
+        0,
+        0,
+        pluginId,
+        pipeRes.pipeConnected ? pipeRes.statusDetail.detail : std::string{},
+        pipeRes.pipeConnected
+    };
+    res.message = FormatControlMessage(res.statusDetail, GAKU_LANGUAGE_ENGLISH);
     return res;
 }
 
