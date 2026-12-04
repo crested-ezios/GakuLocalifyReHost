@@ -16,6 +16,7 @@
 #include <atomic>
 #include <cstdarg>
 #include <cstdio>
+#include <cstring>
 #include <filesystem>
 #include <iterator>
 #include <mutex>
@@ -539,16 +540,31 @@ extern "C" GAKU_PLUGIN_EXPORT GakuStatus GakuPlugin_QueryMetadata(
     uint32_t requestedAbi, uint32_t outputSize, GakuPluginMetadataV1* output) {
     if (requestedAbi != GAKU_METADATA_ABI_VERSION) return GAKU_E_VERSION;
     if (!output) return GAKU_E_INVALID_ARGUMENT;
-    if (outputSize < sizeof(GakuPluginMetadataV1)) return GAKU_E_SIZE;
+    if (outputSize < GAKU_METADATA_V1_BASE_SIZE) return GAKU_E_SIZE;
     static const char* const kMaintainers[] = {"crested-ezios"};
+    static const GakuPluginLocalizedTextV1 kLocalizedSummaries[] = {
+        {"en", "Hosts gkms-localify-dmm-RE inside GakuLoader with cooperative DXGI SwapChain and diagnostic hooks."},
+        {"zh-Hans", "在 GakuLoader 宿主内协同承载 gkms-localify-dmm-RE 运行时与 DXGI SwapChain 叠加层。"},
+    };
+    const uint32_t negotiatedSize = (outputSize >= sizeof(GakuPluginMetadataV1))
+        ? static_cast<uint32_t>(sizeof(GakuPluginMetadataV1))
+        : static_cast<uint32_t>(GAKU_METADATA_V1_BASE_SIZE);
     GakuPluginMetadataV1 m{};
     m.abiVersion = GAKU_METADATA_ABI_VERSION;
-    m.structSize = sizeof(m);
-    m.summary = "Hosts gkms-localify-dmm-RE inside GakuLoader with cooperative DXGI SwapChain and diagnostic hooks.";
+    m.structSize = negotiatedSize;
     m.originalAuthor = "chihya72";
     m.maintainerCount = static_cast<uint32_t>(std::size(kMaintainers));
     m.maintainers = kMaintainers;
+    m.subVersion = "";
+    m.releaseChannel = "stable";
+    m.summary = "Hosts gkms-localify-dmm-RE inside GakuLoader with cooperative DXGI SwapChain and diagnostic hooks.";
+    m.localizedSummaryCount = static_cast<uint32_t>(std::size(kLocalizedSummaries));
+    m.localizedSummaries = kLocalizedSummaries;
+    m.repositoryUrl = "https://github.com/crested-ezios/GakuLocalifyReHost";
+    m.releaseUrl = "https://github.com/crested-ezios/GakuLocalifyReHost/releases";
+    m.issuesUrl = "https://github.com/crested-ezios/GakuLocalifyReHost/issues";
     m.license = "MIT";
-    *output = m;
+    m.minLoaderVersion = "1.1.0";
+    std::memcpy(output, &m, negotiatedSize);
     return GAKU_OK;
 }

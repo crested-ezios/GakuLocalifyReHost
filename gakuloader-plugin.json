@@ -39,7 +39,8 @@
   "release": {
     "provider": "github-releases",
     "assetPattern": "GakuLocalifyReHost-*-win-x64.zip",
-    "prereleaseAssetPattern": "GakuLocalifyReHost-*-win-x64.zip"
+    "prereleaseAssetPattern": "GakuLocalifyReHost-*-win-x64.zip",
+    "checksumAsset": "SHA256SUMS.txt"
   },
   "install": {
     "layout": "plugins-root",
