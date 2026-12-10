@@ -7,7 +7,14 @@
   "summary": "Hosts gkms-localify-dmm-RE inside GakuLoader with cooperative DXGI SwapChain and diagnostic hooks.",
   "localizedSummaries": {
     "en": "Hosts gkms-localify-dmm-RE inside GakuLoader with cooperative DXGI SwapChain and diagnostic hooks.",
-    "zh-Hans": "在 GakuLoader 宿主内协同承载 gkms-localify-dmm-RE 运行时与 DXGI SwapChain 叠加层。"
+    "zh-Hans": "在 GakuLoader 宿主内协同承载 gkms-localify-dmm-RE 运行时与 DXGI SwapChain 叠加层。",
+    "ja": "GakuLoader ホスト内で協調動作する DXGI SwapChain および診断フックとともに gkms-localify-dmm-RE をホストします。"
+  },
+  "localizedReadmes": {
+    "en": "README.md",
+    "zh-CN": "README.zh-CN.md",
+    "ja": "README.ja.md",
+    "default": "README.md"
   },
   "authors": [
     "chihya72"

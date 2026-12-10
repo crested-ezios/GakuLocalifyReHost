@@ -1,3 +1,5 @@
+**English** | [简体中文](README.zh-CN.md) | [日本語](README.ja.md)
+
 # GakuLocalifyReHost
 
 Standard `GakuLoader` (`ABI v1`) host plugin that runs [crested-ezios/gkms-localify-dmm-RE](https://github.com/crested-ezios/gkms-localify-dmm-RE) (`.NET 6` managed runtime + `Gkms.NativeOverlay.dll`) inside `GakuLoader`.
