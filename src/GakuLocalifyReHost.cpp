@@ -52,7 +52,7 @@ GakuLocalifyReHost::ReDesktopWorker g_desktopWorker;
 GakuLocalifyReHost::ReAutoToolsAdapter g_autoTools;
 GakuLocalifyReHost::ReHookBridge g_hookBridge;
 
-enum class ShimKind { Normal, DiagnosticObserver, OverlaySwapChain, ActorEntry, CameraProxy, CameraRedirect };
+enum class ShimKind { Normal, DiagnosticObserver, ActorEntry, CameraProxy, CameraRedirect };
 
 struct ShimmedHook {
     ShimKind kind{ShimKind::Normal};
@@ -67,7 +67,6 @@ std::mutex g_shimMutex;
 std::unordered_map<void*, ShimmedHook> g_shimmedHooks;
 void* g_diagnosticLogTarget = nullptr;
 
-using OverlaySetHooksFn = void(__cdecl*)(void*, void*, void*);
 using OverlayCapturesInputFn = int(__cdecl*)();
 using ReEntryFn = int(CORECLR_DELEGATE_CALLTYPE*)(void*, int);
 using Il2CppLogDetourFn = void(*)(int32_t, int32_t, void*, void*, void*);
@@ -214,10 +213,7 @@ int __cdecl ShimEnableHook(void* target) {
     }
 
     void* orig = nullptr;
-    const GakuStatus st = it->second.kind == ShimKind::OverlaySwapChain && g_hasSharedHooks && g_sharedHooks.acquireSwapChain
-        ? g_sharedHooks.acquireSwapChain(
-            g_sharedHooks.context, target, it->second.detour, &orig, GAKU_SHARED_SWAPCHAIN_OVERLAY_TAIL)
-        : g_hooks.acquire(g_hooks.context, target, it->second.detour, &orig);
+    const GakuStatus st = g_hooks.acquire(g_hooks.context, target, it->second.detour, &orig);
     if (st == GAKU_E_CONFLICT) return 4;
     if (st != GAKU_OK) return 9;
     it->second.enabled = true;
@@ -256,30 +252,9 @@ int __cdecl ShimDisableHook(void* target) {
         return 0;
     }
 
-    const GakuStatus st = it->second.kind == ShimKind::OverlaySwapChain && g_hasSharedHooks && g_sharedHooks.releaseSwapChain
-        ? g_sharedHooks.releaseSwapChain(g_sharedHooks.context, target)
-        : g_hooks.release(g_hooks.context, target);
+    const GakuStatus st = g_hooks.release(g_hooks.context, target);
     if (st != GAKU_OK) return 9;
     it->second.enabled = false;
-    return 0;
-}
-
-int __cdecl ShimOverlayCreateHook(void* target, void* detour, void** original) {
-    if (!target || !detour || !original) return 1;
-    std::lock_guard<std::mutex> lock(g_shimMutex);
-    if (g_shimmedHooks.count(target)) return 4;
-
-    void* orig = nullptr;
-    const GakuStatus st = g_hasSharedHooks && g_sharedHooks.acquireSwapChain
-        ? g_sharedHooks.acquireSwapChain(
-            g_sharedHooks.context, target, detour, &orig, GAKU_SHARED_SWAPCHAIN_OVERLAY_TAIL)
-        : g_hooks.acquire(g_hooks.context, target, detour, &orig);
-    if (st != GAKU_OK) {
-        LogFormatted(GAKU_LOG_ERROR, "Overlay hook acquire failed target=%p gaku_status=%d", target, static_cast<int>(st));
-        return st == GAKU_E_CONFLICT ? 4 : 9;
-    }
-    *original = orig;
-    g_shimmedHooks.emplace(target, ShimmedHook{ShimKind::OverlaySwapChain, target, detour, orig, true});
     return 0;
 }
 
@@ -359,19 +334,9 @@ int BootManagedRe() {
         overlayPathW = overlayDll.wstring();
         g_overlayModule = LoadLibraryExW(overlayPathW.c_str(), nullptr, LOAD_WITH_ALTERED_SEARCH_PATH);
         if (g_overlayModule) {
-            const auto setHooks = reinterpret_cast<OverlaySetHooksFn>(
-                GetProcAddress(g_overlayModule, "GkmsOverlaySetHooks"));
             g_overlayCapturesInput = reinterpret_cast<OverlayCapturesInputFn>(
                 GetProcAddress(g_overlayModule, "GkmsOverlayCapturesInput"));
-            if (setHooks) {
-                setHooks(
-                    reinterpret_cast<void*>(&ShimOverlayCreateHook),
-                    reinterpret_cast<void*>(&ShimEnableHook),
-                    reinterpret_cast<void*>(&ShimDisableHook));
-                Log(GAKU_LOG_INFO, "Configured Gkms.NativeOverlay.dll with GakuLoader shared SwapChain hooks");
-            } else {
-                Log(GAKU_LOG_WARNING, "GkmsOverlaySetHooks missing in Gkms.NativeOverlay.dll");
-            }
+            Log(GAKU_LOG_INFO, "Loaded Gkms.NativeOverlay.dll (RE 2.0.8+ independent Win32 manager window; no DXGI SwapChain hook required)");
             if (g_hasSharedHooks && g_sharedHooks.registerInputCaptureProbe && g_overlayCapturesInput) {
                 g_sharedHooks.registerInputCaptureProbe(
                     g_sharedHooks.context, &OverlayInputCaptureProbe, nullptr);
